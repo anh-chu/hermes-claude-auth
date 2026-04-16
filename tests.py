@@ -14,7 +14,7 @@ from __init__ import (  # noqa: E402
     OAUTH_BETA,
     _build_billing_header,
     _ensure_oauth_beta,
-    _extract_docs_section,
+    _extract_skills_section,
     _get_first_user_message_text,
     _is_oauth,
     _needs_system_marker,
@@ -138,32 +138,33 @@ def test_billing_header_entrypoint():
 
 
 # ---------------------------------------------------------------------------
-# _extract_docs_section
+# _extract_skills_section
 # ---------------------------------------------------------------------------
 
-DOCS_MARKER = (
-    "Pi documentation (read only when the user asks about pi itself, "
-    "its SDK, extensions, themes, skills, or TUI):"
-)
+# Use actual Hermes skills markers in test data (not Pi-specific text)
+SKILLS_START = "<available_skills>"
+SKILLS_END = "</available_skills>"
 
 
 def test_extract_docs_no_marker():
-    assert _extract_docs_section("Just a regular system prompt.") is None
+    assert _extract_skills_section("Just a regular system prompt.") is None
 
 
 def test_extract_docs_found():
-    text = f"Preamble.\n\n{DOCS_MARKER}\n- some docs\n\nCurrent date: today"
-    result = _extract_docs_section(text)
+    text = (
+        f"Preamble.\n\n{SKILLS_START}\n- skill-a\n{SKILLS_END}\n\nCurrent date: today"
+    )
+    result = _extract_skills_section(text)
     assert result is not None
     docs, stripped = result
-    assert DOCS_MARKER in docs
+    assert SKILLS_START in docs
     assert "Preamble." in stripped
-    assert DOCS_MARKER not in stripped
+    assert SKILLS_START not in stripped
 
 
 def test_extract_docs_only():
     """Block contains only docs marker — stripped should be empty."""
-    result = _extract_docs_section(f"{DOCS_MARKER}\n- docs only")
+    result = _extract_skills_section(f"{SKILLS_START}\n- skills only\n{SKILLS_END}")
     assert result is not None
     _, stripped = result
     assert stripped == ""
@@ -204,14 +205,14 @@ def test_normalize_keeps_existing_billing():
 
 
 def test_normalize_strips_docs_block():
-    docs_block = f"Instructions.\n\n{DOCS_MARKER}\n- some docs"
+    docs_block = f"Instructions.\n\n{SKILLS_START}\n- skill-a\n- skill-b\n{SKILLS_END}"
     blocks = [{"type": "text", "text": docs_block}]
     msgs = [{"role": "user", "content": "hi"}]
     new_blocks, _ = _normalize_system_blocks(blocks, msgs)
     # billing header prepended, stripped instructions kept
     texts = [b["text"] for b in new_blocks if isinstance(b, dict)]
     assert any(t.startswith(BILLING_PREFIX) for t in texts)
-    assert not any(DOCS_MARKER in t for t in texts)
+    assert not any(SKILLS_START in t for t in texts)
     assert any("Instructions" in t for t in texts)
 
 
