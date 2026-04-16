@@ -8,17 +8,23 @@ Source: minzique/claude-code-re reverse-engineering research.
 
 Auth layers required by Anthropic:
   Layer 1  Authorization: Bearer <oauth-token>
-  Layer 2  anthropic-beta: oauth-2025-04-20  (HTTP header — must be present)
-  Layer 3  First system block — one of:
+  Layer 2  anthropic-beta: oauth-2025-04-20  (HTTP header — ALL models)
+  Layer 3  First system block — non-Haiku models only. One of:
     Path A (recommended): billing header text
         x-anthropic-billing-header: cc_version=<ver>; cc_entrypoint=<name>;
-    Path B (identity prefix, must be sole text of first block):
+    Path B (identity prefix — must be EXACT, SOLE text of the first block):
         "You are Claude Code, Anthropic's official CLI for Claude."
         "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."
         "You are a Claude agent, built on Anthropic's Claude Agent SDK."
 
-This plugin uses Path A (billing header) — lets you set your own entrypoint name
-without impersonating Claude Code. Also injects the required OAuth beta header.
+Notes from research:
+  - Haiku: needs Layer 2 only. Layer 3 (system marker) not required.
+  - Billing header is extracted server-side before tokenization — costs 0 tokens.
+    The model never sees it; it has zero behavioral impact.
+  - Billing header is matched as substring (lenient); identity strings require
+    exact match as the complete sole text of the first block.
+  - Path B identity prefix causes tool hallucination (Sonnet) or persona
+    activation (Opus). Path A (billing header) keeps Claude vanilla — recommended.
 
 Config env vars (all optional):
   CLAUDE_AUTH_CC_VERSION    cc_version value (default: 2.1.81)
@@ -38,7 +44,18 @@ CC_VERSION = os.getenv("CLAUDE_AUTH_CC_VERSION", "2.1.81")
 CC_ENTRYPOINT = os.getenv("CLAUDE_AUTH_ENTRYPOINT", "hermes")
 OAUTH_BETA = "oauth-2025-04-20"
 
-# Haiku does not require entitlement markers
+# Exact identity strings accepted by Anthropic server (Path B).
+# Must be the COMPLETE and SOLE text of the first system block — no trailing
+# newlines, no extra content. Anything extra causes server rejection.
+IDENTITY_STRINGS = frozenset(
+    {
+        "You are Claude Code, Anthropic's official CLI for Claude.",
+        "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.",
+        "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+    }
+)
+
+# Haiku does not require Layer 3 (system marker). All other models do.
 EXEMPT_MODELS = ("haiku",)
 
 BILLING_HEADER_TEXT = f"x-anthropic-billing-header: cc_version={CC_VERSION}; cc_entrypoint={CC_ENTRYPOINT};"
@@ -54,23 +71,33 @@ def _is_oauth(headers: dict) -> bool:
     return "sk-ant-oat01-" in auth
 
 
-def _needs_entitlement(body: dict) -> bool:
-    """True when the requested model requires entitlement (non-Haiku)."""
+def _needs_system_marker(body: dict) -> bool:
+    """True when model requires Layer 3 (system marker). Haiku is exempt."""
     model = body.get("model", "").lower()
     return not any(m in model for m in EXEMPT_MODELS)
 
 
 def _already_has_marker(system) -> bool:
-    """True when a valid entitlement marker exists in the first system block."""
+    """
+    True when the first system block already contains a valid entitlement marker.
+
+    Billing header: substring match (server is lenient — billing text can coexist
+    with other content in the same block).
+
+    Identity strings: exact match only. The server requires the identity string to
+    be the complete and sole text of the first block. Trailing newlines or any
+    extra content causes server rejection, so we only treat them as valid markers
+    when they match exactly.
+    """
     if system is None:
         return False
 
     def _block_has_marker(text: str) -> bool:
-        return (
-            "x-anthropic-billing-header:" in text
-            or text.strip().startswith("You are Claude")
-            or text.strip().startswith("You are a Claude agent")
-        )
+        # Billing header: substring match
+        if "x-anthropic-billing-header:" in text:
+            return True
+        # Identity strings: exact match only
+        return text.strip() in IDENTITY_STRINGS
 
     if isinstance(system, str):
         return _block_has_marker(system)
@@ -87,8 +114,8 @@ def _inject_billing_header(body: dict) -> None:
     """
     Mutate body["system"] in-place: prepend billing header as first system block.
 
-    Position rule from research: the billing block MUST be the first element.
-    String system prompts are converted to array form to allow prepending.
+    Position rule: billing block MUST be the first element in the array.
+    String system prompts are converted to array form to allow safe prepending.
     """
     billing_block = {"type": "text", "text": BILLING_HEADER_TEXT}
     system = body.get("system")
@@ -126,11 +153,10 @@ def on_pre_api_request(method: str, url: str, headers: dict, body: dict, **kwarg
     """
     pre_api_request hook — fires before each outgoing LLM HTTP request.
 
-    Mutates headers and body in-place to add entitlement markers when:
-      - URL is an Anthropic /v1/messages endpoint
-      - Request carries an OAuth token
-      - Model is not Haiku (Haiku skips Layer 2/3 checks)
-      - No marker already present
+    Mutates headers and body in-place.
+
+    Layer 2 (oauth beta header): all models, always when OAuth token detected.
+    Layer 3 (system marker):     non-Haiku only, skipped if marker already present.
     """
     if "/v1/messages" not in url:
         return
@@ -138,14 +164,17 @@ def on_pre_api_request(method: str, url: str, headers: dict, body: dict, **kwarg
     if not _is_oauth(headers):
         return
 
-    if not _needs_entitlement(body):
+    # Layer 2: always required for OAuth, all models including Haiku
+    _ensure_oauth_beta(headers)
+
+    # Layer 3: system marker — Haiku exempt
+    if not _needs_system_marker(body):
         return
 
     if _already_has_marker(body.get("system")):
-        logger.debug("claude-auth: marker already present, skipping")
+        logger.debug("claude-auth: system marker already present, skipping")
         return
 
-    _ensure_oauth_beta(headers)
     _inject_billing_header(body)
 
 
