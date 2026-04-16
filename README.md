@@ -1,3 +1,5 @@
+# ⚠️⚠️⚠️ THIS IS NOT WORKING!!! POC based on Hermes plugins, but turns out their documentation was not correct and plugins/hooks cannot modify the system prompts fully. Please check out this working monkeypatch instead: [kristianvast/hermes-claude-auth](https://github.com/kristianvast/hermes-claude-auth)
+
 # hermes-claude-auth
 
 A [Hermes](https://hermes-agent.nousresearch.com/) plugin that injects Anthropic entitlement markers into outgoing API requests, enabling Claude OAuth tokens (`sk-ant-oat01-*`) to work with Sonnet/Opus models.
