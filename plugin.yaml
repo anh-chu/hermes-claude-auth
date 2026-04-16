@@ -1,0 +1,14 @@
+name: claude-auth
+version: 1.0.0
+description: >
+  Injects Anthropic entitlement markers (billing header + OAuth beta flag)
+  required for Claude OAuth tokens to work with Sonnet/Opus models.
+  Based on minzique/claude-code-re reverse-engineering research.
+provides_hooks:
+  - pre_api_request
+
+requires_env:
+  - name: ANTHROPIC_OAUTH_TOKEN
+    description: "Claude OAuth access token (sk-ant-oat01-...)"
+    url: "https://claude.ai/settings"
+    secret: true
